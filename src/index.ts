@@ -77,20 +77,20 @@ const DRAFTS_DIR = "_drafts";
 const DATE_PREFIX = /^(\d{4})-(\d{2})-(\d{2})-(.+)$/;
 
 function validatePublishAt(value: unknown, filePath: string): void {
-  const message = `${filePath}: publish_at must be a valid UTC RFC3339 timestamp ending in Z (for example, "2030-01-02T03:04:05Z")`;
+  const message = `${filePath}: publish_at must be a valid RFC3339 timestamp with a time zone (for example, "2030-01-02T03:04:05Z" or "2030-01-02T03:04:05+02:00")`;
   if (typeof value !== "string") throw new Error(message);
-  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?Z$/.exec(value);
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/.exec(value);
   const timestamp = Date.parse(value);
   if (!match || !Number.isFinite(timestamp)) throw new Error(message);
-  const date = new Date(timestamp);
-  const parts = match.slice(1, 7).map(Number);
+  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number);
+  const wallTime = new Date(0);
+  wallTime.setUTCFullYear(year, month - 1, day);
+  wallTime.setUTCHours(hour, minute, second, 0);
   if (
-    date.getUTCFullYear() !== parts[0] ||
-    date.getUTCMonth() + 1 !== parts[1] ||
-    date.getUTCDate() !== parts[2] ||
-    date.getUTCHours() !== parts[3] ||
-    date.getUTCMinutes() !== parts[4] ||
-    date.getUTCSeconds() !== parts[5]
+    wallTime.getUTCFullYear() !== year ||
+    wallTime.getUTCMonth() + 1 !== month ||
+    wallTime.getUTCDate() !== day ||
+    hour > 23 || minute > 59 || second > 59
   ) {
     throw new Error(message);
   }
