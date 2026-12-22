@@ -73,7 +73,28 @@ interface RenderTask {
 // --- parser unit (ngwg-parser-v1) --------------------------------------------
 
 const POSTS_DIR = "_posts";
+const DRAFTS_DIR = "_drafts";
 const DATE_PREFIX = /^(\d{4})-(\d{2})-(\d{2})-(.+)$/;
+
+function validatePublishAt(value: unknown, filePath: string): void {
+  const message = `${filePath}: publish_at must be a valid UTC RFC3339 timestamp ending in Z (for example, "2030-01-02T03:04:05Z")`;
+  if (typeof value !== "string") throw new Error(message);
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?Z$/.exec(value);
+  const timestamp = Date.parse(value);
+  if (!match || !Number.isFinite(timestamp)) throw new Error(message);
+  const date = new Date(timestamp);
+  const parts = match.slice(1, 7).map(Number);
+  if (
+    date.getUTCFullYear() !== parts[0] ||
+    date.getUTCMonth() + 1 !== parts[1] ||
+    date.getUTCDate() !== parts[2] ||
+    date.getUTCHours() !== parts[3] ||
+    date.getUTCMinutes() !== parts[4] ||
+    date.getUTCSeconds() !== parts[5]
+  ) {
+    throw new Error(message);
+  }
+}
 
 // --- local image collection (unified asset placement) ------------------------
 //
@@ -183,9 +204,17 @@ export const markdownParser = {
     const ext = path.extname(filePath).toLowerCase();
     const base = path.basename(filePath, ext);
 
-    // kind: files under source/_posts/ are posts, everything else is a page
-    const isPost = relToSource.startsWith(`${POSTS_DIR}/`);
+    // Files under source/_posts/ are posts. Files under source/_drafts/ are
+    // posts too, but default to draft status unless frontmatter overrides it.
+    const postDir = relToSource.startsWith(`${POSTS_DIR}/`)
+      ? POSTS_DIR
+      : relToSource.startsWith(`${DRAFTS_DIR}/`)
+        ? DRAFTS_DIR
+        : null;
+    const isPost = postDir !== null;
     const kind: SourceObject["kind"] = isPost ? "post" : "page";
+    if (postDir === DRAFTS_DIR && meta.draft === undefined) meta.draft = true;
+    if (isPost && meta.publish_at !== undefined) validatePublishAt(meta.publish_at, filePath);
 
     // date & slug (frontmatter wins over the filename convention)
     let fileDate: Date | null = null;
@@ -214,7 +243,7 @@ export const markdownParser = {
     //   about/index.md → /about/   about.md → /about/   index.md → /
     // (the same rule applies to .markdown files)
     const subPath = isPost
-      ? relToSource.slice(POSTS_DIR.length + 1, relToSource.length - base.length - ext.length)
+      ? relToSource.slice(postDir!.length + 1, relToSource.length - base.length - ext.length)
       : "";
     let pageUrl: string;
     if (/(?:^|\/)index\.(?:md|markdown)$/i.test(relToSource)) {
