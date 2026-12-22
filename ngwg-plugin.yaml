@@ -1,5 +1,7 @@
 name: files
 version: 0.3.0
+engines:
+  ngwg: ">=0.3.0 <0.4.0"
 entry: src/index.ts
 description: "Must-load plugin: parses markdown/frontmatter sources (task lists, tabs, alerts, opt-in TeX, Mermaid) and deploys rendered pages to public/"
 protocols:
