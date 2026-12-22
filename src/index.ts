@@ -32,7 +32,7 @@
 import * as path from "node:path";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
-import { readFile, readdir } from "node:fs/promises";
+import { readFile, readdir, realpath } from "node:fs/promises";
 import { Pool } from "./pool.ts";
 import { markdownToHtml, markdownTitle, resolveTexConfig, splitMoreMarker, texForPage } from "./markdown.ts";
 import { render } from "./template.ts";
@@ -86,6 +86,20 @@ const DATE_PREFIX = /^(\d{4})-(\d{2})-(\d{2})-(.+)$/;
 const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".avif", ".bmp", ".ico"]);
 const INLINE_IMAGE = /!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(\s+"[^"]*")?\s*\)/g;
 
+function isWithin(root: string, target: string): boolean {
+  const rel = path.relative(root, target);
+  return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+async function sourceRoot(ctx: PluginContext): Promise<{ lexical: string; real: string }> {
+  const configured = typeof ctx.config?.source_dir === "string" && ctx.config.source_dir
+    ? ctx.config.source_dir
+    : "source";
+  const lexical = path.resolve(ctx.rootDir, configured);
+  const real = await realpath(lexical).catch(() => lexical);
+  return { lexical, real };
+}
+
 function localImagePath(src: string): string | null {
   if (!src || /^(https?:)?\/\//i.test(src) || src.startsWith("/") || src.startsWith("data:")) return null;
   let p = src;
@@ -101,6 +115,7 @@ async function collectImages(ctx: PluginContext, filePath: string, bodies: strin
   const replacements = new Map<string, string>(); // src as written -> absolute URL
   const images: SourceObject[] = [];
   const seen = new Set<string>();
+  const root = await sourceRoot(ctx);
   for (const body of bodies) {
     for (const m of body.matchAll(INLINE_IMAGE)) {
       const src = m[2];
@@ -108,11 +123,14 @@ async function collectImages(ctx: PluginContext, filePath: string, bodies: strin
       const rel = localImagePath(src);
       if (!rel) continue;
       const abs = path.resolve(path.dirname(filePath), rel);
-      if (seen.has(abs)) continue;
-      seen.add(abs);
+      if (!isWithin(root.lexical, abs)) continue;
+      const resolved = await realpath(abs).catch(() => null);
+      if (!resolved || !isWithin(root.real, resolved)) continue;
+      if (seen.has(resolved)) continue;
+      seen.add(resolved);
       let bytes: Uint8Array;
       try {
-        bytes = new Uint8Array(await readFile(abs));
+        bytes = new Uint8Array(await readFile(resolved));
       } catch {
         continue; // missing or unreadable: leave the link untouched
       }
