@@ -503,7 +503,7 @@ function makePageDeployer(engine: "ejs" | "mustache") {
 
     async deploy(ctx: PluginContext, env: any, tasks: RenderTask[]): Promise<void> {
       await ensureMarkdownAssets(ctx, env, tasks);
-      const pool = new Pool(8);
+      const pool = new Pool(env.concurrency ?? 8);
       // theme-scoped module loader: an EJS template resolves bare specifiers
       // from the theme's own node_modules (the packages its package.json
       // declares). Core installs missing theme dependencies before this point.
@@ -634,9 +634,9 @@ export const fallbackDeployer = {
   version: "0.2.0",
   fallback: true,
 
-  async deploy(ctx: PluginContext, _env: any, tasks: RenderTask[]): Promise<void> {
+  async deploy(ctx: PluginContext, env: any, tasks: RenderTask[]): Promise<void> {
     const unrenderable: string[] = [];
-    const pool = new Pool(8);
+    const pool = new Pool(env.concurrency ?? 8);
     await pool.run(tasks, async (task) => {
       if (!task.copy) {
         unrenderable.push(task.outPath);
