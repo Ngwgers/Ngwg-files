@@ -48,6 +48,21 @@ export interface TexConfig {
 
 export interface MarkdownConfig {
   tex?: Partial<TexConfig> & { backend?: string };
+  /** Additional markdown-it plugins supplied by Ngwg helper plugins. */
+  plugins?: MarkdownExtension[];
+  images?: Record<string, ImagePresentation>;
+}
+
+export type MarkdownExtension = (md: MarkdownIt) => void;
+
+export interface ImageDimensions {
+  width: number;
+  height: number;
+}
+
+export interface ImagePresentation extends ImageDimensions {
+  srcset?: string;
+  sizes?: string;
 }
 
 /** Normalize the plugin option surface (`markdown.tex`) to a full config. */
@@ -71,6 +86,8 @@ export function texForPage(global: TexConfig, frontmatter: any): TexConfig {
 }
 
 const rendererCache = new Map<string, MarkdownIt>();
+const extensionIds = new WeakMap<MarkdownExtension, number>();
+let nextExtensionId = 1;
 
 function createRenderer(config: MarkdownConfig): MarkdownIt {
   const md = MarkdownIt({
@@ -96,6 +113,10 @@ function createRenderer(config: MarkdownConfig): MarkdownIt {
     .use(sup)
     .use(tasklist)
     .use(tab);
+
+  // Third-party helper plugins can contribute markdown-it plugins without
+  // replacing this parser or requiring Core changes. Caller order is stable.
+  for (const plugin of config.plugins ?? []) md.use(plugin);
 
   // Mermaid: mermaid-it-markdown is browser-only (it emits a placeholder and
   // renders through `document`), so keep its detection/initialisation but
@@ -132,22 +153,45 @@ function createRenderer(config: MarkdownConfig): MarkdownIt {
         .replace(/^-+|-+$/g, "") || "section",
   });
 
+  const defaultImage = md.renderer.rules.image;
+  md.renderer.rules.image = (tokens, idx, options, env, self) => {
+    const token = tokens[idx];
+    const dimensions = env?.images?.[token.attrGet("src") ?? ""] as ImagePresentation | undefined;
+    if (dimensions && !token.attrGet("width") && !token.attrGet("height")) {
+      token.attrSet("width", String(dimensions.width));
+      token.attrSet("height", String(dimensions.height));
+    }
+    if (dimensions?.srcset) token.attrSet("srcset", dimensions.srcset);
+    if (dimensions?.srcset && dimensions.sizes) token.attrSet("sizes", dimensions.sizes);
+    return defaultImage
+      ? defaultImage(tokens, idx, options, env, self)
+      : self.renderToken(tokens, idx, options);
+  };
+
   return md;
 }
 
 function getRenderer(config: MarkdownConfig = {}): MarkdownIt {
   const tex = resolveTexConfig(config.tex);
-  const key = `${tex.enabled ? 1 : 0}:${tex.backend}`;
+  const pluginIds = (config.plugins ?? []).map((plugin) => {
+    let id = extensionIds.get(plugin);
+    if (id === undefined) {
+      id = nextExtensionId++;
+      extensionIds.set(plugin, id);
+    }
+    return id;
+  });
+  const key = `${tex.enabled ? 1 : 0}:${tex.backend}:${pluginIds.join(",")}`;
   let md = rendererCache.get(key);
   if (!md) {
-    md = createRenderer({ tex });
+    md = createRenderer({ tex, plugins: config.plugins });
     rendererCache.set(key, md);
   }
   return md;
 }
 
 export function markdownToHtml(src: string, config: MarkdownConfig = {}): string {
-  return getRenderer(config).render(src);
+  return getRenderer(config).render(src, { images: config.images ?? {} });
 }
 
 const HEADING = /^(#{1,6})\s+(.*?)\s*#*\s*$/;

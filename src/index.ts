@@ -34,7 +34,9 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { readFile, readdir, realpath } from "node:fs/promises";
 import { Pool } from "./pool.ts";
-import { markdownToHtml, markdownTitle, resolveTexConfig, splitMoreMarker, texForPage } from "./markdown.ts";
+import { assetDeployer } from "./assets.ts";
+import { processImage, resolveImagesConfig, type ImagesConfig } from "./images.ts";
+import { markdownToHtml, markdownTitle, resolveTexConfig, splitMoreMarker, texForPage, type ImagePresentation, type MarkdownExtension } from "./markdown.ts";
 import { render } from "./template.ts";
 import { EJS_EXTENSIONS, renderEjs } from "./ejs.ts";
 import { writeBytes, writeText, copyFileIfAbsent } from "./write.ts";
@@ -132,10 +134,11 @@ function localImagePath(src: string): string | null {
   return IMAGE_EXTS.has(path.extname(p).toLowerCase()) ? p : null;
 }
 
-async function collectImages(ctx: PluginContext, filePath: string, bodies: string[]) {
+async function collectImages(ctx: PluginContext, filePath: string, bodies: string[], config: ImagesConfig) {
   const replacements = new Map<string, string>(); // src as written -> absolute URL
   const images: SourceObject[] = [];
-  const seen = new Set<string>();
+  const imageDimensions: Record<string, ImagePresentation> = {};
+  const seen = new Map<string, string>();
   const root = await sourceRoot(ctx);
   for (const body of bodies) {
     for (const m of body.matchAll(INLINE_IMAGE)) {
@@ -147,25 +150,67 @@ async function collectImages(ctx: PluginContext, filePath: string, bodies: strin
       if (!isWithin(root.lexical, abs)) continue;
       const resolved = await realpath(abs).catch(() => null);
       if (!resolved || !isWithin(root.real, resolved)) continue;
-      if (seen.has(resolved)) continue;
-      seen.add(resolved);
+      const previous = seen.get(resolved);
+      if (previous) {
+        replacements.set(src, previous);
+        continue;
+      }
       let bytes: Uint8Array;
       try {
         bytes = new Uint8Array(await readFile(resolved));
       } catch {
         continue; // missing or unreadable: leave the link untouched
       }
-      const hash = createHash("sha1").update(bytes).digest("hex").slice(0, 10);
-      const url = `/assets/images/${hash}-${path.basename(abs)}`;
-      replacements.set(src, encodeURI(url));
+      let processed;
+      try {
+        processed = await processImage(bytes, config);
+      } catch (error) {
+        throw new Error(`${filePath}: cannot process image "${src}": ${(error as Error).message}. Check plugins.files.option.images in ngwg.yaml and the image file, then rerun ngwg build.`);
+      }
+      const primary = processed.primary;
+      const outputBytes = primary?.bytes ?? bytes;
+      const outputName = primary
+        ? `${path.basename(abs, path.extname(abs))}.${primary.format}`
+        : path.basename(abs);
+      const hash = createHash("sha1").update(outputBytes).digest("hex").slice(0, 10);
+      const url = `/assets/images/${hash}-${outputName}`;
+      const publicUrl = encodeURI(url);
+      replacements.set(src, publicUrl);
+      seen.set(resolved, publicUrl);
+      const presentation: ImagePresentation | undefined = processed.dimensions ? { ...processed.dimensions } : undefined;
+      const variantEntries: string[] = [];
+      for (const variant of processed.responsive) {
+        const variantHash = createHash("sha1").update(variant.bytes).digest("hex").slice(0, 10);
+        const variantUrl = `/assets/images/${variantHash}-${path.basename(abs, path.extname(abs))}-${variant.width}w.${variant.format}`;
+        variantEntries.push(`${encodeURI(variantUrl)} ${variant.width}w`);
+        // The original source object remains present below. Core tracks it as
+        // the dependency that reparses every owner when the real file changes.
+        const variantPath = `${abs}.ngwg-${variantHash}-${variant.width}w.${variant.format}`;
+        images.push({
+          path: variantPath,
+          relPath: ctx.relPath(variantPath),
+          url: variantUrl,
+          kind: "asset",
+          ext: `.${variant.format}`,
+          meta: { width: variant.width, height: variant.height },
+          raw: variant.bytes,
+        });
+      }
+      if (presentation) {
+        if (variantEntries.length) {
+          presentation.srcset = variantEntries.join(", ");
+          presentation.sizes = config.sizes ?? "100vw";
+        }
+        imageDimensions[publicUrl] = presentation;
+      }
       images.push({
         path: abs,
         relPath: ctx.relPath(abs),
         url,
         kind: "asset",
-        ext: path.extname(abs).toLowerCase(),
-        meta: {},
-        raw: bytes,
+        ext: primary ? `.${primary.format}` : path.extname(abs).toLowerCase(),
+        meta: processed.dimensions ? { ...processed.dimensions } : {},
+        raw: outputBytes,
       });
     }
   }
@@ -175,7 +220,7 @@ async function collectImages(ctx: PluginContext, filePath: string, bodies: strin
       : body.replace(INLINE_IMAGE, (whole, alt: string, src: string, title?: string) =>
           replacements.has(src) ? `![${alt}](${replacements.get(src)}${title ?? ""})` : whole,
         );
-  return { rewrite, images };
+  return { rewrite, images, imageDimensions };
 }
 
 export const markdownParser = {
@@ -259,9 +304,18 @@ export const markdownParser = {
     // article page itself keeps the full content — the marker only controls
     // what listings show.
     const { body: mainBody, excerptSource } = splitMoreMarker(body);
-    const { rewrite, images } = await collectImages(ctx, filePath, excerptSource === null ? [mainBody] : [excerptSource, mainBody]);
+    const imageConfig = resolveImagesConfig(ctx.options?.self?.images);
+    const { rewrite, images, imageDimensions } = await collectImages(ctx, filePath, excerptSource === null ? [mainBody] : [excerptSource, mainBody], imageConfig);
     // TeX is opt-in globally and may be overridden per article (`tex:`)
-    const markdownConfig = { tex: texForPage(resolveTexConfig((ctx.options as any)?.self?.markdown?.tex), meta.tex) };
+    const markdownExtensions: MarkdownExtension[] = Object.entries(ctx.helpers ?? {})
+      .filter(([name, plugin]) => name.startsWith("markdown-it:") && typeof plugin === "function")
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([, plugin]) => plugin as MarkdownExtension);
+    const markdownConfig = {
+      tex: texForPage(resolveTexConfig((ctx.options as any)?.self?.markdown?.tex), meta.tex),
+      plugins: markdownExtensions,
+      images: imageDimensions,
+    };
     const excerptHtml = excerptSource === null ? undefined : markdownToHtml(rewrite(excerptSource), markdownConfig);
     const fullBody = (excerptSource === null ? "" : rewrite(excerptSource)) + rewrite(mainBody);
 
@@ -664,14 +718,14 @@ export const fallbackDeployer = {
 export const options = {
   name: "files-options",
   version: "0.3.0",
-  public: ["chunk_size", "segment_threshold", "markdown"],
+  public: ["chunk_size", "segment_threshold", "markdown", "images"],
   private: [],
   readShared: false,
 };
 
 export default {
   parsers: [markdownParser],
-  deployers: [ejsDeployer, templateDeployer, fallbackDeployer],
+  deployers: [ejsDeployer, templateDeployer, assetDeployer, fallbackDeployer],
   helpers: [markdownHelper],
   options: [options],
 };

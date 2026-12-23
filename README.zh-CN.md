@@ -58,6 +58,29 @@ Markdown 基于 markdown-it，启用原生 HTML、highlight.js 代码高亮、�
 路径/标题及带查询参数的链接不保证提取。远程、站点绝对路径和 data URI 保持原样。
 图片读取失败时保留原链接，不生成占位图片。不要把这项功能视为独立的媒体处理器。
 
+支持的本地 PNG、GIF、BMP、WebP（VP8X）和 JPEG 文件会保留内容寻址 URL，并原样复制。
+能够读取有效尺寸时，parser 会在渲染出的 `<img>` 上加入 `width` 和 `height`，并把数值放入派生资源的 `meta`。可选的缩放、响应式宽度、`srcset`、格式转换和质量设置见[图片处理](docs/images.zh-CN.md)。不获取远程图片。
+
+### Markdown 扩展
+
+Helper 插件可添加 markdown-it 扩展，无需替换 parser。通过 `ngwg-helper-v1` 单元在
+`helpers` 中使用 `markdown-it:` 前缀导出插件函数：
+
+```ts
+const callouts = (md: MarkdownIt) => md.use(myMarkdownItPlugin);
+
+export default {
+  helpers: [{
+    name: "callout-helper",
+    version: "1.0.0",
+    helpers: { "markdown-it:callouts": callouts },
+  }],
+};
+```
+
+Ngwg-files 在内置 Markdown 插件之后、标题锚点之前注册这些函数，并按扩展键字典序
+排序。不同扩展组合使用相互隔离的缓存 renderer；未声明扩展时默认行为不变。
+
 ### 公式、图表和交互块
 
 文章 frontmatter `tex: true` / `"katex"` / `"mathjax"` 可覆盖全局公式设置，false

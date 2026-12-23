@@ -22,6 +22,28 @@ plugins:
 
 See the [plugin protocol](https://github.com/Ngwgers/Ngwg-docs/blob/main/plugin-protocol.md) and [theme/content contract](https://github.com/Ngwgers/Ngwg-docs/blob/main/theme-development.md).
 
+## Markdown extensions
+
+Helper plugins can add markdown-it extensions without replacing the parser. Export a plugin function from an `ngwg-helper-v1` unit under a `markdown-it:` key:
+
+```ts
+const callouts = (md: MarkdownIt) => md.use(myMarkdownItPlugin);
+
+export default {
+  helpers: [{
+    name: "callout-helper",
+    version: "1.0.0",
+    helpers: { "markdown-it:callouts": callouts },
+  }],
+};
+```
+
+Ngwg-files registers these functions after built-in Markdown plugins and before heading anchors, in lexical key order. Distinct extension sets use isolated cached renderers; without extensions, default rendering is unchanged.
+
+## Image metadata
+
+Referenced local PNG, GIF, BMP, WebP (VP8X), and JPEG files keep their content-addressed URL and are copied unchanged. When a supported image contains valid dimensions, the parser adds `width` and `height` attributes to the rendered `<img>` and exposes the values on the derived asset's `meta`. Optional resize, responsive widths, `srcset`, format conversion, and quality settings are documented in [image processing](docs/images.md). Remote-image fetching is never performed.
+
 ## License
 
 [GPL-3.0](LICENSE)

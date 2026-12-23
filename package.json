@@ -22,6 +22,7 @@
     "markdown-it-admonition": "^1.0.4",
     "markdown-it-anchor": "^10.0.0",
     "mermaid": "^10.9.8",
-    "mermaid-it-markdown": "^1.0.16"
+    "mermaid-it-markdown": "^1.0.16",
+    "sharp": "^0.35.6"
   }
 }
