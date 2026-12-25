@@ -368,6 +368,60 @@ export const markdownParser = {
 export const SEGMENT_DEFAULT_THRESHOLD = 8000;
 export const SEGMENT_SIZE = 4000;
 
+const segmentRequests = new Map<string, { enabled: boolean; threshold?: number; size?: number }>();
+const segmentResults = new Map<string, string[]>();
+const publishedUrls = new Map<string, string>();
+
+function segmentKey(url: unknown): string {
+  return typeof url === "string" ? url.replace(/\/+$/, "") || "/" : "";
+}
+
+export const filesHelper = {
+  name: "ngwg-files-helper",
+  version: "0.2.0",
+  helpers: {
+    filesRequestSegments(url: string, options: { threshold?: number; size?: number } = {}) {
+      const key = segmentKey(url);
+      if (!key) throw new Error("filesRequestSegments requires a page URL");
+      segmentRequests.set(key, { enabled: true, threshold: options.threshold, size: options.size });
+      return true;
+    },
+    filesRequestUnsegmented(url: string) {
+      const key = segmentKey(url);
+      if (!key) throw new Error("filesRequestUnsegmented requires a page URL");
+      segmentRequests.set(key, { enabled: false });
+      return true;
+    },
+    filesSegments(url: string) {
+      return [...(segmentResults.get(segmentKey(url)) ?? [])];
+    },
+    filesUrl(value: string, baseurl = "/") {
+      const known = publishedUrls.get(value);
+      if (known) {
+        const base = `/${String(baseurl).replace(/^\/+|\/+$/g, "")}`.replace(/^\/$/, "");
+        return known.startsWith("/") ? `${base}${known}` : `${base}/${known}`;
+      }
+      if (/^(?:[a-z][\w+.-]*:|\/\/)/i.test(value)) return value;
+      const base = `/${String(baseurl).replace(/^\/+|\/+$/g, "")}`.replace(/^\/$/, "");
+      return `${base}/${value.replace(/^\/+/, "")}`;
+    },
+  },
+  beginBuild() {
+    segmentRequests.clear();
+    segmentResults.clear();
+    publishedUrls.clear();
+  },
+  buildData(_ctx: PluginContext, _data: any, sources: SourceObject[]) {
+    for (const source of sources ?? []) {
+      if (source.kind === "asset" && source.url) {
+        publishedUrls.set(source.path, source.url);
+        publishedUrls.set(source.relPath, source.url);
+      }
+    }
+    return {};
+  },
+};
+
 /**
  * Split rendered HTML into segments at *top-level* block boundaries
  * (a cut is only valid where the block-nesting depth is 0, so lists,
@@ -635,13 +689,18 @@ function makePageDeployer(engine: "ejs" | "mustache") {
         // second time and corrupt the article.
         const page = task.context?.page;
         let bodyHtml = page?.html;
-        if (segmentationEnabled && page && page.kind === "post" && typeof bodyHtml === "string" && !page.meta.no_segment) {
-          const segs = splitHtmlSegments(bodyHtml, segThreshold, chunkSize);
+        const request = page ? segmentRequests.get(segmentKey(page.url)) : undefined;
+        const shouldSegment = request ? request.enabled : page?.kind === "post" && !page?.meta?.no_segment;
+        if (segmentationEnabled && shouldSegment && page && typeof bodyHtml === "string") {
+          const threshold = request?.threshold ?? segThreshold;
+          const size = request?.size ?? chunkSize;
+          const segs = splitHtmlSegments(bodyHtml, threshold, size);
           if (segs) {
             const baseDir = path.join(env.publicDir, String(page.url).replace(/^\//, ""));
             // every remaining fragment, in order, advertised on the first
             // marker so a theme can load them independently
             const urls = segs.slice(1).map((_, i) => `seg/${i + 2}.html`);
+            segmentResults.set(segmentKey(page.url), urls.map((url) => `${String(page.url).replace(/\/+$/, "")}/${url}`));
             bodyHtml = segs[0] + segEndMarker(urls[0], urls);
             for (let k = 1; k < segs.length; k++) {
               const next = k + 1 < segs.length ? `seg/${k + 2}.html` : null;
@@ -737,6 +796,6 @@ export const options = {
 export default {
   parsers: [markdownParser],
   deployers: [ejsDeployer, templateDeployer, assetDeployer, fallbackDeployer],
-  helpers: [markdownHelper],
+  helpers: [markdownHelper, filesHelper],
   options: [options],
 };
