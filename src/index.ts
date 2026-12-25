@@ -270,7 +270,7 @@ export const markdownParser = {
     const isPost = postDir !== null;
     const kind: SourceObject["kind"] = isPost ? "post" : "page";
     if (postDir === DRAFTS_DIR && meta.draft === undefined) meta.draft = true;
-    if (isPost && meta.publish_at !== undefined) validatePublishAt(meta.publish_at, filePath);
+    if (meta.publish_at !== undefined) validatePublishAt(meta.publish_at, filePath);
 
     // date & slug (frontmatter wins over the filename convention)
     let fileDate: Date | null = null;
