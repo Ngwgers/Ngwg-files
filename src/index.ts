@@ -100,8 +100,8 @@ function validatePublishAt(value: unknown, filePath: string): void {
 
 // --- local image collection (unified asset placement) ------------------------
 //
-// Inline images referencing local files (`![x](./img/a.png)`) are extracted
-// as derived SourceObjects and the markdown links are rewritten to their
+// Local inline images and frontmatter cover/image files are extracted as
+// derived SourceObjects and their references are rewritten to the same
 // unified, content-addressed location /assets/images/<hash>-<name> — an
 // absolute URL that works on any page depth without a <base> tag. Images
 // shared by several posts hash to the same URL, so they deploy exactly once.
@@ -124,7 +124,7 @@ async function sourceRoot(ctx: PluginContext): Promise<{ lexical: string; real: 
 }
 
 function localImagePath(src: string): string | null {
-  if (!src || /^(https?:)?\/\//i.test(src) || src.startsWith("/") || src.startsWith("data:")) return null;
+  if (!src || /^(?:[a-z][\w+.-]*:|\/)/i.test(src)) return null;
   let p = src;
   try {
     p = decodeURIComponent(src);
@@ -134,85 +134,96 @@ function localImagePath(src: string): string | null {
   return IMAGE_EXTS.has(path.extname(p).toLowerCase()) ? p : null;
 }
 
-async function collectImages(ctx: PluginContext, filePath: string, bodies: string[], config: ImagesConfig) {
+async function collectImages(ctx: PluginContext, filePath: string, bodies: string[], meta: Record<string, any>, config: ImagesConfig) {
   const replacements = new Map<string, string>(); // src as written -> absolute URL
   const images: SourceObject[] = [];
   const imageDimensions: Record<string, ImagePresentation> = {};
   const seen = new Map<string, string>();
   const root = await sourceRoot(ctx);
+  const sources = new Set<string>();
   for (const body of bodies) {
-    for (const m of body.matchAll(INLINE_IMAGE)) {
-      const src = m[2];
-      if (replacements.has(src)) continue;
-      const rel = localImagePath(src);
-      if (!rel) continue;
-      const abs = path.resolve(path.dirname(filePath), rel);
-      if (!isWithin(root.lexical, abs)) continue;
-      const resolved = await realpath(abs).catch(() => null);
-      if (!resolved || !isWithin(root.real, resolved)) continue;
-      const previous = seen.get(resolved);
-      if (previous) {
-        replacements.set(src, previous);
-        continue;
-      }
-      let bytes: Uint8Array;
-      try {
-        bytes = new Uint8Array(await readFile(resolved));
-      } catch {
-        continue; // missing or unreadable: leave the link untouched
-      }
-      let processed;
-      try {
-        processed = await processImage(bytes, config);
-      } catch (error) {
-        throw new Error(`${filePath}: cannot process image "${src}": ${(error as Error).message}. Check plugins.files.option.images in ngwg.yaml and the image file, then rerun ngwg build.`);
-      }
-      const primary = processed.primary;
-      const outputBytes = primary?.bytes ?? bytes;
-      const outputName = primary
-        ? `${path.basename(abs, path.extname(abs))}.${primary.format}`
-        : path.basename(abs);
-      const hash = createHash("sha1").update(outputBytes).digest("hex").slice(0, 10);
-      const url = `/assets/images/${hash}-${outputName}`;
-      const publicUrl = encodeURI(url);
-      replacements.set(src, publicUrl);
-      seen.set(resolved, publicUrl);
-      const presentation: ImagePresentation | undefined = processed.dimensions ? { ...processed.dimensions } : undefined;
-      const variantEntries: string[] = [];
-      for (const variant of processed.responsive) {
-        const variantHash = createHash("sha1").update(variant.bytes).digest("hex").slice(0, 10);
-        const variantUrl = `/assets/images/${variantHash}-${path.basename(abs, path.extname(abs))}-${variant.width}w.${variant.format}`;
-        variantEntries.push(`${encodeURI(variantUrl)} ${variant.width}w`);
-        // The original source object remains present below. Core tracks it as
-        // the dependency that reparses every owner when the real file changes.
-        const variantPath = `${abs}.ngwg-${variantHash}-${variant.width}w.${variant.format}`;
-        images.push({
-          path: variantPath,
-          relPath: ctx.relPath(variantPath),
-          url: variantUrl,
-          kind: "asset",
-          ext: `.${variant.format}`,
-          meta: { width: variant.width, height: variant.height },
-          raw: variant.bytes,
-        });
-      }
-      if (presentation) {
-        if (variantEntries.length) {
-          presentation.srcset = variantEntries.join(", ");
-          presentation.sizes = config.sizes ?? "100vw";
-        }
-        imageDimensions[publicUrl] = presentation;
-      }
+    for (const match of body.matchAll(INLINE_IMAGE)) sources.add(match[2]);
+  }
+  // Front matter is not Markdown. Preserve spaces in filenames and keep URL
+  // queries and SVG fragments separate from the path used for file access.
+  const fields = ["cover", "image"].filter((field) => typeof meta[field] === "string");
+  for (const field of fields) sources.add(meta[field]);
+  for (const src of sources) {
+    const pathname = src.split(/[?#]/, 1)[0];
+    const suffix = src.slice(pathname.length);
+    const rel = localImagePath(pathname);
+    if (!rel) continue;
+    const abs = path.resolve(path.dirname(filePath), rel);
+    if (!isWithin(root.lexical, abs)) continue;
+    const resolved = await realpath(abs).catch(() => null);
+    if (!resolved || !isWithin(root.real, resolved)) continue;
+    const previous = seen.get(resolved);
+    if (previous) {
+      replacements.set(src, previous + suffix);
+      if (imageDimensions[previous]) imageDimensions[previous + suffix] = imageDimensions[previous];
+      continue;
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(await readFile(resolved));
+    } catch {
+      continue; // missing or unreadable: leave the link untouched
+    }
+    let processed;
+    try {
+      processed = await processImage(bytes, config);
+    } catch (error) {
+      throw new Error(`${filePath}: cannot process image "${src}": ${(error as Error).message}. Check plugins.files.option.images in ngwg.yaml and the image file, then rerun ngwg build.`);
+    }
+    const primary = processed.primary;
+    const outputBytes = primary?.bytes ?? bytes;
+    const outputName = primary
+      ? `${path.basename(abs, path.extname(abs))}.${primary.format}`
+      : path.basename(abs);
+    const hash = createHash("sha1").update(outputBytes).digest("hex").slice(0, 10);
+    const url = `/assets/images/${hash}-${outputName}`;
+    const publicUrl = `/assets/images/${hash}-${encodeURIComponent(outputName)}`;
+    replacements.set(src, publicUrl + suffix);
+    seen.set(resolved, publicUrl);
+    const presentation: ImagePresentation | undefined = processed.dimensions ? { ...processed.dimensions } : undefined;
+    const variantEntries: string[] = [];
+    for (const variant of processed.responsive) {
+      const variantHash = createHash("sha1").update(variant.bytes).digest("hex").slice(0, 10);
+      const variantUrl = `/assets/images/${variantHash}-${path.basename(abs, path.extname(abs))}-${variant.width}w.${variant.format}`;
+      variantEntries.push(`/assets/images/${encodeURIComponent(path.basename(variantUrl))} ${variant.width}w`);
+      // The original source object remains present below. Core tracks it as
+      // the dependency that reparses every owner when the real file changes.
+      const variantPath = `${abs}.ngwg-${variantHash}-${variant.width}w.${variant.format}`;
       images.push({
-        path: abs,
-        relPath: ctx.relPath(abs),
-        url,
+        path: variantPath,
+        relPath: ctx.relPath(variantPath),
+        url: variantUrl,
         kind: "asset",
-        ext: primary ? `.${primary.format}` : path.extname(abs).toLowerCase(),
-        meta: processed.dimensions ? { ...processed.dimensions } : {},
-        raw: outputBytes,
+        ext: `.${variant.format}`,
+        meta: { width: variant.width, height: variant.height },
+        raw: variant.bytes,
       });
     }
+    if (presentation) {
+      if (variantEntries.length) {
+        presentation.srcset = variantEntries.join(", ");
+        presentation.sizes = config.sizes ?? "100vw";
+      }
+      imageDimensions[publicUrl] = presentation;
+      if (suffix) imageDimensions[publicUrl + suffix] = presentation;
+    }
+    images.push({
+      path: abs,
+      relPath: ctx.relPath(abs),
+      url,
+      kind: "asset",
+      ext: primary ? `.${primary.format}` : path.extname(abs).toLowerCase(),
+      meta: processed.dimensions ? { ...processed.dimensions } : {},
+      raw: outputBytes,
+    });
+  }
+  for (const field of fields) {
+    meta[field] = replacements.get(meta[field]) ?? meta[field];
   }
   const rewrite = (body: string): string =>
     replacements.size === 0
@@ -305,7 +316,7 @@ export const markdownParser = {
     // what listings show.
     const { body: mainBody, excerptSource } = splitMoreMarker(body);
     const imageConfig = resolveImagesConfig(ctx.options?.self?.images);
-    const { rewrite, images, imageDimensions } = await collectImages(ctx, filePath, excerptSource === null ? [mainBody] : [excerptSource, mainBody], imageConfig);
+    const { rewrite, images, imageDimensions } = await collectImages(ctx, filePath, excerptSource === null ? [mainBody] : [excerptSource, mainBody], meta, imageConfig);
     // TeX is opt-in globally and may be overridden per article (`tex:`)
     const markdownExtensions: MarkdownExtension[] = Object.entries(ctx.helpers ?? {})
       .filter(([name, plugin]) => name.startsWith("markdown-it:") && typeof plugin === "function")

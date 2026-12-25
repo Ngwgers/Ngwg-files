@@ -1,8 +1,16 @@
 # Image processing
 
-Local inline images remain inside the source directory boundary and are copied to content-addressed paths. The default keeps bytes unchanged and reads dimensions with `sharp`; rendered images receive `width` and `height` when available.
+Markdown images and the `cover` and `image` front matter fields resolve relative to the Markdown file. For `source/_posts/trips/lake.md`, this example uses `source/_posts/trips/photos/lake.svg`.
 
-Enable optional processing in `plugins.files.option.images`:
+```markdown
+---
+cover: ./photos/lake.svg
+---
+```
+
+Local files must stay inside `source_dir`. The parser publishes each image under `/assets/images/` with a content hash and passes the resulting URL to templates. References to the same file share an output, even across posts and inline images. Query strings and fragments stay on the URL. Site paths such as `/images/lake.svg` and remote URLs pass through unchanged.
+
+By default `sharp` reads image dimensions and preserves the original bytes. Inline images receive `width` and `height` when available. Configure optional processing under `plugins.files.option.images`.
 
 ```yaml
 images:
@@ -13,4 +21,4 @@ images:
   quality: 82
 ```
 
-`resize` creates the primary image, `widths` creates responsive variants, `format` selects `original`, `jpeg`, `png`, `webp`, or `avif`, and `quality` accepts 1–100. The theme receives `srcset` and `sizes` on rendered `<img>` elements. Unsupported or malformed images remain unchanged when processing is disabled; explicit processing errors stop the build with the source path.
+`resize` sets the primary image dimensions. `format` accepts `original`, `jpeg`, `png`, `webp` or `avif`, and `quality` accepts 1–100. Front matter points to the primary image. `widths` generates responsive variants for use with `srcset` and `sizes` on inline images. Unsupported or malformed files pass through when processing is disabled. An explicit processing failure stops the build and reports the source path.

@@ -45,10 +45,11 @@ describe("image dimensions", () => {
       await mkdir(posts, { recursive: true });
       await mkdir(path.join(theme, "layout"), { recursive: true });
       await writeFile(path.join(theme, "theme.yaml"), "name: image-test\nengines:\n  ngwg: '>=0.3.0 <0.4.0'\nlayouts:\n  index: index\n  post: post\n");
-      await writeFile(path.join(theme, "layout", "index.ejs"), "<main>index</main>");
-      await writeFile(path.join(theme, "layout", "post.ejs"), "<%- page.html %>");
+      await writeFile(path.join(theme, "layout", "index.ejs"), '<% for (const p of site.posts) { %><img src="<%= p.meta.cover %>"><% } %>');
+      await writeFile(path.join(theme, "layout", "post.ejs"), '<img src="<%= page.meta.cover %>"><%- page.html %>');
       await writeFile(path.join(root, "ngwg.yaml"), `title: Images\ntheme: ${theme}\nplugins:\n  files:\n    option:\n      images:\n        widths: [160, 320]\n        format: webp\n`);
-      await writeFile(path.join(posts, "article.md"), "![cover](cover.png)");
+      await writeFile(path.join(posts, "article.md"), "---\ncover: ./cover.png\n---\n![cover](cover.png)");
+      await writeFile(path.join(posts, "other.md"), "---\ncover: cover.png\n---\nNo inline image.");
       const writeImage = async (background: string) => writeFile(image, await sharp({ create: { width: 640, height: 480, channels: 3, background } }).png().toBuffer());
       await writeImage("red");
       const engine = await build(root, { log: new Logger("ngwg", "silent"), defaultPlugins: { files: path.resolve(import.meta.dir, "..") } });
@@ -58,6 +59,8 @@ describe("image dimensions", () => {
       const assets = (html: string) => [...html.matchAll(/\/assets\/images\/[^\s",]+/g)].map((match) => match[0]);
       const oldAssets = [...new Set(assets(before))];
       expect(oldAssets).toHaveLength(3);
+      const coverOnly = path.join(output, "posts", "other", "index.html");
+      expect(assets(await readFile(coverOnly, "utf8"))).toEqual([oldAssets[0]]);
       await writeImage("blue");
       await engine.run({ reset: "sources", changed: [image] });
       const after = await readFile(post, "utf8");
@@ -65,6 +68,10 @@ describe("image dimensions", () => {
       expect(after).toContain('width="640" height="480"');
       expect(after).toContain("160w");
       expect(after).toContain("320w");
+      const newCover = assets(after)[0];
+      expect(newCover).toMatch(/^\/assets\/images\/[a-f0-9]+-cover\.webp$/);
+      expect(assets(await readFile(coverOnly, "utf8"))).toEqual([newCover]);
+      expect(assets(await readFile(path.join(output, "index.html"), "utf8"))).toEqual([newCover, newCover]);
       for (const url of oldAssets) expect(await Bun.file(path.join(output, url)).exists()).toBe(false);
       for (const url of assets(after)) expect(await Bun.file(path.join(output, url)).exists()).toBe(true);
     } finally {
