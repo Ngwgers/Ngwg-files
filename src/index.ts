@@ -590,12 +590,12 @@ export const markdownHelper = {
   // no template helpers — this unit only contributes buildData
   helpers: {},
 
-  buildData(ctx: PluginContext, data: any, posts: any[]) {
+  buildData(ctx: PluginContext, data: any) {
     const globalTex = resolveTexConfig((ctx.options as any)?.self?.markdown?.tex);
     let katex = globalTex.enabled && globalTex.backend === "katex";
     let mathjax = globalTex.enabled && globalTex.backend === "mathjax";
-    const all = [...(posts ?? []), ...(data?.pages ?? []), ...(data?.hiddenPosts ?? [])];
-    for (const page of all) {
+    const pages = [...(data?.posts ?? []), ...(data?.pages ?? []), ...(data?.hiddenPosts ?? [])];
+    for (const page of pages) {
       const tex = texForPage(globalTex, page.meta?.tex);
       if (!tex.enabled) continue;
       if (tex.backend === "katex") katex = true;
