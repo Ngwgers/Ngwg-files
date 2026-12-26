@@ -99,6 +99,46 @@ describe("image dimensions", () => {
     expect(result.dimensions).toEqual({ width: 640, height: 480 });
   });
 
+  test("progressive_image encodes JPEG, PNG, and GIF with interlaced scans", async () => {
+    const source = sharp({ create: { width: 64, height: 64, channels: 3, background: "#3478ab" } });
+    const inputs = await Promise.all([
+      source.clone().jpeg().toBuffer(),
+      source.clone().png().toBuffer(),
+      source.clone().gif().toBuffer(),
+    ]);
+    for (const input of inputs) {
+      const result = await processImage(new Uint8Array(input), resolveImagesConfig(undefined, true));
+      expect(result.primary).toBeDefined();
+      const metadata = await sharp(result.primary!.bytes, { animated: true }).metadata();
+      expect(metadata.isProgressive).toBe(true);
+    }
+    expect(() => resolveImagesConfig(undefined, "true")).toThrow(/progressive_image/);
+  });
+
+  test("parser applies progressive_image from plugin options", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "ngwg-progressive-image-"));
+    const source = path.join(root, "source");
+    const postDir = path.join(source, "_posts");
+    const image = path.join(postDir, "cover.png");
+    try {
+      await mkdir(postDir, { recursive: true });
+      await writeFile(image, await sharp({ create: { width: 80, height: 60, channels: 3, background: "red" } }).png().toBuffer());
+      const result = await markdownParser.parseFile({
+        rootDir: root,
+        config: { source_dir: "source" },
+        options: { self: { progressive_image: true } },
+        helpers: {},
+        relPath: (filePath: string) => path.relative(source, filePath).replace(/\\/g, "/"),
+        yaml: { parse: () => ({}) },
+      } as any, path.join(postDir, "post.md"), new TextEncoder().encode("![cover](cover.png)"));
+      const asset = (result as any[]).find((item) => item.kind === "asset");
+      expect(asset).toBeDefined();
+      expect((await sharp(asset.raw).metadata()).isProgressive).toBe(true);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   test("rejects invalid image settings", () => {
     expect(() => resolveImagesConfig({ widths: [0] })).toThrow(/images.widths/);
     expect(() => resolveImagesConfig({ quality: 101 })).toThrow(/images.quality/);

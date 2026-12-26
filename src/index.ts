@@ -318,7 +318,7 @@ export const markdownParser = {
     // article page itself keeps the full content — the marker only controls
     // what listings show.
     const { body: mainBody, excerptSource } = splitMoreMarker(body);
-    const imageConfig = resolveImagesConfig(ctx.options?.self?.images);
+    const imageConfig = resolveImagesConfig(ctx.options?.self?.images, ctx.options?.self?.progressive_image);
     const { rewrite, images, imageDimensions } = await collectImages(ctx, filePath, excerptSource === null ? [mainBody] : [excerptSource, mainBody], meta, imageConfig);
     // TeX is opt-in globally and may be overridden per article (`tex:`)
     const markdownExtensions: MarkdownExtension[] = Object.entries(ctx.helpers ?? {})
@@ -777,12 +777,13 @@ export const fallbackDeployer = {
 // target segment length for long-post segmentation; any negative value
 // disables segmentation; the per-post no_segment frontmatter still wins),
 // segment_threshold (the body length above which a post is segmented; wins
-// over the theme's own segment_threshold) and markdown.tex (opt-in TeX:
+// over the theme's own segment_threshold), progressive_image (opt-in
+// JPEG/PNG/GIF interlaced encoding), and markdown.tex (opt-in TeX:
 // { enabled: false, backend: "katex" | "mathjax" }).
 export const options = {
   name: "files-options",
   version: "0.3.0",
-  public: ["chunk_size", "segment_threshold", "markdown", "images"],
+  public: ["chunk_size", "segment_threshold", "markdown", "images", "progressive_image"],
   private: [],
   readShared: false,
 };

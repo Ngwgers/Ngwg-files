@@ -2,6 +2,7 @@ import sharp from "sharp";
 import type { ImagePresentation } from "./markdown.ts";
 
 export interface ImagesConfig {
+  progressive?: boolean;
   resize?: { width?: number; height?: number; fit?: "cover" | "contain" | "fill" | "inside" | "outside" };
   widths?: number[];
   sizes?: string;
@@ -22,11 +23,14 @@ function dimension(value: unknown, field: string): number | undefined {
   return value as number;
 }
 
-export function resolveImagesConfig(raw: unknown): ImagesConfig {
-  if (raw === undefined) return {};
+export function resolveImagesConfig(raw: unknown, progressiveImage: unknown = false): ImagesConfig {
+  if (progressiveImage !== undefined && typeof progressiveImage !== "boolean") {
+    throw new Error("Invalid plugins.files.option.progressive_image in ngwg.yaml; use a boolean value.");
+  }
+  if (raw === undefined) return { progressive: progressiveImage === true };
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) invalid("configuration");
   const value = raw as Record<string, any>;
-  const result: ImagesConfig = {};
+  const result: ImagesConfig = { progressive: progressiveImage === true };
   if (value.resize !== undefined) {
     if (!value.resize || typeof value.resize !== "object" || Array.isArray(value.resize)) invalid("resize");
     const width = dimension(value.resize.width, "resize.width");
@@ -81,18 +85,22 @@ export async function processImage(bytes: Uint8Array, config: ImagesConfig): Pro
   const width = size.width;
   const height = metadata.pageHeight ?? size.height;
   const dimensions = width && height ? { width, height } : undefined;
-  if (!transform) return { dimensions, responsive: [] };
   const format = config.format && config.format !== "original"
     ? config.format
     : ["jpeg", "png", "webp", "avif", "gif", "tiff"].includes(metadata.format ?? "") ? metadata.format! : "png";
+  const progressive = config.progressive === true && ["jpeg", "png", "gif"].includes(format);
+  if (!transform && !progressive) return { dimensions, responsive: [] };
   const encode = async (responsiveWidth?: number): Promise<ImageVariant> => {
     let pipeline = sharp(bytes, { animated: true }).autoOrient();
     if (responsiveWidth) pipeline = pipeline.resize({ width: responsiveWidth, withoutEnlargement: true });
     else if (config.resize) pipeline = pipeline.resize({ ...config.resize, withoutEnlargement: true });
-    const { data, info } = await pipeline.toFormat(format as sharp.AvailableFormatInfo["id"], { quality: config.quality }).toBuffer({ resolveWithObject: true });
+    const outputOptions = progressive
+      ? { quality: config.quality, progressive: true }
+      : { quality: config.quality };
+    const { data, info } = await pipeline.toFormat(format as sharp.AvailableFormatInfo["id"], outputOptions).toBuffer({ resolveWithObject: true });
     return { bytes: new Uint8Array(data), width: info.width, height: info.pageHeight ?? info.height, format: info.format };
   };
-  const primary = config.resize || (config.format && config.format !== "original") || config.quality !== undefined
+  const primary = config.resize || (config.format && config.format !== "original") || config.quality !== undefined || progressive
     ? await encode()
     : undefined;
   const responsive: ImageVariant[] = [];

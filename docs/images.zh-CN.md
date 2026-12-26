@@ -1,6 +1,6 @@
 # 图片处理
 
-Markdown 行内图片和文首的 `cover`、`image` 字段都以 Markdown 文件所在目录为基准。以下示例写在 `source/_posts/trips/lake.md` 中时，对应的图片是 `source/_posts/trips/photos/lake.svg`。
+Markdown 行内图片以及文首的 `cover`、`image` 字段都相对于 Markdown 文件解析。例如，`source/_posts/trips/lake.md` 中的 `./photos/lake.svg` 指向 `source/_posts/trips/photos/lake.svg`。
 
 ```markdown
 ---
@@ -8,17 +8,23 @@ cover: ./photos/lake.svg
 ---
 ```
 
-本地文件必须位于 `source_dir` 内。解析器给文件名加上内容哈希，将图片发布到 `/assets/images/`，并把发布地址传给模板。多篇文章、头图和正文引用同一文件时共用一份输出。URL 的查询参数和片段会保留。`/images/lake.svg` 这样的站点路径和远程 URL 原样传递。
+本地文件必须位于 `source_dir` 内。解析器使用内容哈希将图片发布到 `/assets/images/`，并把发布地址传给模板。同一文件在多篇文章或正文中的引用共用一个输出。URL 查询参数和片段会保留。`/images/lake.svg` 这样的站点路径和远程 URL 原样传递。
 
-默认使用 `sharp` 读取图片尺寸，保留原始文件内容。行内图片在尺寸已知时带有 `width` 和 `height`。可在 `plugins.files.option.images` 下配置图片处理。
+默认由 `sharp` 读取图片尺寸并保留原始字节。尺寸可用时，行内图片会带有 `width` 和 `height`。在 `plugins.files.option` 下配置图片处理：
 
 ```yaml
-images:
-  resize: { width: 1600, fit: inside }
-  widths: [480, 960, 1600]
-  sizes: "(max-width: 700px) 100vw, 700px"
-  format: webp
-  quality: 82
+plugins:
+  files:
+    option:
+      progressive_image: true
+      images:
+        resize: { width: 1600, fit: inside }
+        widths: [480, 960, 1600]
+        sizes: "(max-width: 700px) 100vw, 700px"
+        format: webp
+        quality: 82
 ```
 
-`resize` 设置主图尺寸。`format` 支持 `original`、`jpeg`、`png`、`webp`、`avif`，`quality` 范围为 1–100。文首字段指向处理后的主图。`widths` 生成响应式变体，行内图片通过 `srcset` 和 `sizes` 引用这些变体。未启用处理时，不支持或损坏的图片保持原样。显式处理失败会终止构建并报告源文件路径。
+`progressive_image` 是布尔值，默认 `false`。启用后，本地 JPEG、PNG 和 GIF 图片会重新编码为渐进式或交错式扫描格式，主图和响应式变体都会应用此设置。其他格式使用常规编码。重新编码可能改变文件大小和 JPEG 像素数据；渐进式 PNG 可能更大。浏览器是否在下载过程中显示图片，取决于浏览器和资源传输方式。
+
+`images.resize` 设置主图尺寸。`images.format` 支持 `original`、`jpeg`、`png`、`webp`、`avif`；`images.quality` 范围为 1–100。文首字段指向主图。`images.widths` 生成响应式变体，行内图片通过 `srcset` 和 `sizes` 引用这些变体。未启用处理时，不支持或损坏的文件保持原样。显式处理失败会终止构建并报告源文件路径。
