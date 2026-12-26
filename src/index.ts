@@ -39,6 +39,7 @@ import { processImage, resolveImagesConfig, type ImagesConfig } from "./images.t
 import { markdownToHtml, markdownTitle, resolveTexConfig, splitMoreMarker, texForPage, type ImagePresentation, type MarkdownExtension } from "./markdown.ts";
 import { render } from "./template.ts";
 import { EJS_EXTENSIONS, renderEjs } from "./ejs.ts";
+import { applyBaseurlToHtml } from "./html.ts";
 import { writeBytes, writeText, copyFileIfAbsent } from "./write.ts";
 
 // --- minimal structural types (mirror of Ngwg-core protocol definitions) ---
@@ -395,6 +396,9 @@ export const filesHelper = {
     filesSegments(url: string) {
       return [...(segmentResults.get(segmentKey(url)) ?? [])];
     },
+    filesSplitHtml(html: string, options: { threshold?: number; size?: number } = {}) {
+      return splitHtmlContent(html, options.threshold, options.size);
+    },
     filesUrl(value: string, baseurl = "/") {
       const known = publishedUrls.get(value);
       if (known) {
@@ -456,6 +460,16 @@ export function splitHtmlSegments(
   }
   parts.push(html.slice(pos));
   return parts.length > 1 ? parts : null;
+}
+
+/** Split an HTML body into its page portion and the fragments loaded later. */
+export function splitHtmlContent(
+  html: string,
+  threshold: number = SEGMENT_DEFAULT_THRESHOLD,
+  size: number = SEGMENT_SIZE,
+): { first: string; remaining: string[] } | null {
+  const segments = splitHtmlSegments(html, threshold, size);
+  return segments ? { first: segments[0], remaining: segments.slice(1) } : null;
 }
 
 function segEndMarker(next: string | null, all?: string[]): string {
@@ -629,6 +643,15 @@ function makePageDeployer(engine: "ejs" | "mustache") {
       const themeRoot = typeof env.theme?.root === "string" ? env.theme.root : undefined;
       const moduleLoader =
         engine === "ejs" && themeRoot ? createRequire(path.join(themeRoot, "package.json")) : undefined;
+      // Theme libraries are loaded through EJS `require`. Node keeps those
+      // CommonJS modules cached across dev rebuilds, even after Core reloads
+      // the theme templates. Drop only entries rooted in this theme so the
+      // next render sees edited theme libraries without disturbing host deps.
+      if (moduleLoader && themeRoot) {
+        for (const filename of Object.keys(moduleLoader.cache ?? {})) {
+          if (isWithin(themeRoot, filename)) delete moduleLoader.cache[filename];
+        }
+      }
       // segment threshold: plugin option (plugins.files.option.segment_threshold)
       // wins over the theme's own segment_threshold; non-finite values fall back
       const rawThreshold = (ctx.options as any)?.self?.segment_threshold ?? env.theme?.config?.segment_threshold;
@@ -688,14 +711,17 @@ function makePageDeployer(engine: "ejs" | "mustache") {
         // without re-parsing, so a mutated `page.html` would get segmented a
         // second time and corrupt the article.
         const page = task.context?.page;
-        let bodyHtml = page?.html;
+        let bodyHtml = typeof page?.html === "string"
+          ? applyBaseurlToHtml(page.html, env.site?.baseurl)
+          : page?.html;
         const request = page ? segmentRequests.get(segmentKey(page.url)) : undefined;
         const shouldSegment = request ? request.enabled : page?.kind === "post" && !page?.meta?.no_segment;
         if (segmentationEnabled && shouldSegment && page && typeof bodyHtml === "string") {
           const threshold = request?.threshold ?? segThreshold;
           const size = request?.size ?? chunkSize;
-          const segs = splitHtmlSegments(bodyHtml, threshold, size);
-          if (segs) {
+          const split = splitHtmlContent(bodyHtml, threshold, size);
+          if (split) {
+            const segs = [split.first, ...split.remaining];
             const baseDir = path.join(env.publicDir, String(page.url).replace(/^\//, ""));
             // every remaining fragment, in order, advertised on the first
             // marker so a theme can load them independently
