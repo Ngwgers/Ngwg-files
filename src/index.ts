@@ -714,6 +714,7 @@ function makePageDeployer(engine: "ejs" | "mustache") {
         let bodyHtml = typeof page?.html === "string"
           ? applyBaseurlToHtml(page.html, env.site?.baseurl)
           : page?.html;
+        let htmlSegments: { first: string; remaining: string[] } | undefined;
         const request = page ? segmentRequests.get(segmentKey(page.url)) : undefined;
         const shouldSegment = request ? request.enabled : page?.kind === "post" && !page?.meta?.no_segment;
         if (segmentationEnabled && shouldSegment && page && typeof bodyHtml === "string") {
@@ -721,6 +722,7 @@ function makePageDeployer(engine: "ejs" | "mustache") {
           const size = request?.size ?? chunkSize;
           const split = splitHtmlContent(bodyHtml, threshold, size);
           if (split) {
+            htmlSegments = split;
             const segs = [split.first, ...split.remaining];
             const baseDir = path.join(env.publicDir, String(page.url).replace(/^\//, ""));
             // every remaining fragment, in order, advertised on the first
@@ -741,7 +743,9 @@ function makePageDeployer(engine: "ejs" | "mustache") {
         // `t` (string table), `language` (lang_REGION) and `langAttr` (for
         // <html lang>). Helpers receive this object as `this`.
         const context = { ...(task.context ?? {}), t: tStrings, language, langAttr };
-        if (page && bodyHtml !== page.html) context.page = { ...page, html: bodyHtml };
+        if (page && (bodyHtml !== page.html || htmlSegments)) {
+          context.page = { ...page, html: bodyHtml, ...(htmlSegments ? { htmlSegments } : {}) };
+        }
         const partials = env.theme?.partials ?? {};
         const partialExts = env.theme?.partialExts ?? {};
         const html =
