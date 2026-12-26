@@ -439,7 +439,8 @@ export function splitHtmlSegments(
   threshold: number = SEGMENT_DEFAULT_THRESHOLD,
   size: number = SEGMENT_SIZE,
 ): string[] | null {
-  if (html.length < threshold) return null;
+  const contentEnd = html.trimEnd().length;
+  if (contentEnd < threshold) return null;
   const tagRe = /<(\/?)(p|pre|ul|ol|li|blockquote|h[1-6]|div|table|figure|section)\b[^>]*>/g;
   const cuts: number[] = [];
   let depth = 0;
@@ -455,12 +456,12 @@ export function splitHtmlSegments(
   const parts: string[] = [];
   let pos = 0;
   for (const cut of cuts) {
-    if (cut - pos >= size && cut < html.length) {
+    if (cut - pos >= size && cut < contentEnd) {
       parts.push(html.slice(pos, cut));
       pos = cut;
     }
   }
-  parts.push(html.slice(pos));
+  parts.push(html.slice(pos, contentEnd));
   return parts.length > 1 ? parts : null;
 }
 
