@@ -39,6 +39,7 @@ import { processImage, resolveImagesConfig, type ImagesConfig } from "./images.t
 import { markdownToHtml, markdownTitle, resolveTexConfig, splitMoreMarker, texForPage, type ImagePresentation, type MarkdownExtension } from "./markdown.ts";
 import { render } from "./template.ts";
 import { EJS_EXTENSIONS, renderEjs } from "./ejs.ts";
+import { preparePage, type PagePlan } from "./variants.ts";
 import { applyBaseurlToHtml } from "./html.ts";
 import { writeBytes, writeText, copyFileIfAbsent } from "./write.ts";
 
@@ -69,6 +70,7 @@ interface SourceObject {
 interface RenderTask {
   outPath: string;
   template?: string;
+  templateExt?: string;
   context?: Record<string, any>;
   copy?: { content: Uint8Array };
 }
@@ -472,12 +474,6 @@ export function splitHtmlContent(
   return segments ? { first: segments[0], remaining: segments.slice(1) } : null;
 }
 
-function segEndMarker(next: string | null, all?: string[]): string {
-  if (!next) return "";
-  const list = all && all.length ? ` data-segments="${all.join(" ")}"` : "";
-  return `<div class="post-seg-end" data-next="${next}"${list}></div>`;
-}
-
 // --- i18n (theme translation strings) ----------------------------------------
 //
 // Core reads the theme's i18n/<lang>.yaml files and the requested language
@@ -628,11 +624,28 @@ export const markdownHelper = {
 // the final render call differs.
 
 function makePageDeployer(engine: "ejs" | "mustache") {
+  const plans = new WeakMap<RenderTask, PagePlan>();
+  const prepare = (ctx: PluginContext, env: any, task: RenderTask) => {
+    const page = task.context?.page;
+    const plan = preparePage(ctx, env, task, segmentRequests.get(segmentKey(page?.url)), splitHtmlContent);
+    if (page?.url) segmentResults.set(segmentKey(page.url), plan.urls);
+    plans.set(task, plan);
+    return plan;
+  };
   return {
     types: ["page" as const],
     // .ejs layouts go to this unit; the mustache unit has no constraint and
     // claims what is left (it is declared after the EJS unit)
     ...(engine === "ejs" ? { templateExtensions: [...EJS_EXTENSIONS] } : {}),
+
+    prepareOutputs(ctx: PluginContext, env: any, tasks: RenderTask[]): string[] {
+      return tasks.flatMap((task) => {
+        const plan = prepare(ctx, env, task);
+        return [...plan.renders.slice(1), ...plan.fragments].map((output) =>
+          path.relative(env.publicDir, output.outPath).split(path.sep).map(encodeURIComponent).join("/"),
+        );
+      });
+    },
 
     async deploy(ctx: PluginContext, env: any, tasks: RenderTask[]): Promise<void> {
       await ensureMarkdownAssets(ctx, env, tasks);
@@ -641,8 +654,7 @@ function makePageDeployer(engine: "ejs" | "mustache") {
       // from the theme's own node_modules (the packages its package.json
       // declares). Core installs missing theme dependencies before this point.
       const themeRoot = typeof env.theme?.root === "string" ? env.theme.root : undefined;
-      const moduleLoader =
-        engine === "ejs" && themeRoot ? createRequire(path.join(themeRoot, "package.json")) : undefined;
+      const moduleLoader = themeRoot ? createRequire(path.join(themeRoot, "package.json")) : undefined;
       // Theme libraries are loaded through EJS `require`. Node keeps those
       // CommonJS modules cached across dev rebuilds, even after Core reloads
       // the theme templates. Drop only entries rooted in this theme so the
@@ -652,18 +664,6 @@ function makePageDeployer(engine: "ejs" | "mustache") {
           if (isWithin(themeRoot, filename)) delete moduleLoader.cache[filename];
         }
       }
-      // segment threshold: plugin option (plugins.files.option.segment_threshold)
-      // wins over the theme's own segment_threshold; non-finite values fall back
-      const rawThreshold = (ctx.options as any)?.self?.segment_threshold ?? env.theme?.config?.segment_threshold;
-      const segThreshold = rawThreshold === undefined || !Number.isFinite(Number(rawThreshold))
-        ? SEGMENT_DEFAULT_THRESHOLD
-        : Number(rawThreshold);
-      // chunk_size plugin option (plugins.<name>.option.chunk_size): target
-      // segment length; any negative value disables segmentation entirely
-      const rawChunk = (ctx.options as any)?.self?.chunk_size;
-      const chunkSize = rawChunk === undefined ? SEGMENT_SIZE : Number(rawChunk);
-      const segmentationEnabled = Number.isFinite(chunkSize) && chunkSize >= 0;
-
       // i18n: resolve the language for this whole deploy run
       const i18n: Record<string, Record<string, any>> = env.theme?.i18n ?? {};
       const requested = typeof env.language === "string" && env.language ? env.language : undefined;
@@ -682,83 +682,46 @@ function makePageDeployer(engine: "ejs" | "mustache") {
       const langAttr = language.replace(/_/g, "-");
 
       await pool.run(tasks, async (task) => {
-        ctx.log.debug(`write ${task.outPath}`);
-        const layoutName = task.template ?? "index";
-        let tpl = env.theme.layouts[layoutName];
-        if (tpl === undefined) {
-          // graceful fallbacks: any missing layout falls back to "page", then
-          // to "index" (Core resolves the same chain when it builds tasks)
-          const fallbackName =
-            layoutName === "page"
-              ? "index"
-              : env.theme.layouts.page !== undefined
-                ? "page"
-                : "index";
-          if (layoutName !== fallbackName && env.theme.layouts[fallbackName] !== undefined) {
-            tpl = env.theme.layouts[fallbackName];
-            ctx.log.warn(`layout "${layoutName}" not found in theme — falling back to "${fallbackName}"`);
-          } else {
-            throw new Error(
-              `layout "${layoutName}" not found in theme (available: ${Object.keys(env.theme.layouts).join(", ")})`,
-            );
-          }
-        }
-
-        // long-post segmentation: swap the body for its first segment + lazy
-        // marker, write the remaining segments as sibling fragment files.
-        // The mutated body is NOT written back into the SourceObject — dev
-        // reloads (e.g. a theme-only reset) re-deploy the same parsed objects
-        // without re-parsing, so a mutated `page.html` would get segmented a
-        // second time and corrupt the article.
-        const page = task.context?.page;
-        let bodyHtml = typeof page?.html === "string"
-          ? applyBaseurlToHtml(page.html, env.site?.baseurl)
-          : page?.html;
-        let htmlSegments: { first: string; remaining: string[] } | undefined;
-        const request = page ? segmentRequests.get(segmentKey(page.url)) : undefined;
-        const shouldSegment = request ? request.enabled : page?.kind === "post" && !page?.meta?.no_segment;
-        if (segmentationEnabled && shouldSegment && page && typeof bodyHtml === "string") {
-          const threshold = request?.threshold ?? segThreshold;
-          const size = request?.size ?? chunkSize;
-          const split = splitHtmlContent(bodyHtml, threshold, size);
-          if (split) {
-            htmlSegments = split;
-            const segs = [split.first, ...split.remaining];
-            const baseDir = path.join(env.publicDir, String(page.url).replace(/^\//, ""));
-            // every remaining fragment, in order, advertised on the first
-            // marker so a theme can load them independently
-            const urls = segs.slice(1).map((_, i) => `seg/${i + 2}.html`);
-            segmentResults.set(segmentKey(page.url), urls.map((url) => `${String(page.url).replace(/\/+$/, "")}/${url}`));
-            bodyHtml = segs[0] + segEndMarker(urls[0], urls);
-            for (let k = 1; k < segs.length; k++) {
-              const next = k + 1 < segs.length ? `seg/${k + 2}.html` : null;
-              const file = path.join(baseDir, "seg", `${k + 1}.html`);
-              ctx.log.debug(`write ${file}`);
-              await writeText(file, segs[k] + segEndMarker(next));
+        const plan = plans.get(task) ?? prepare(ctx, env, task);
+        plans.delete(task);
+        for (const fragment of plan.fragments) await writeText(fragment.outPath, fragment.html);
+        for (const output of plan.renders) {
+          ctx.log.debug(`write ${output.outPath}`);
+          const layoutName = output.layout;
+          let tpl = env.theme.layouts[layoutName];
+          if (tpl === undefined) {
+            // graceful fallbacks: any missing layout falls back to "page", then
+            // to "index" (Core resolves the same chain when it builds tasks)
+            const fallbackName =
+              layoutName === "page"
+                ? "index"
+                : env.theme.layouts.page !== undefined
+                  ? "page"
+                  : "index";
+            if (layoutName !== fallbackName && env.theme.layouts[fallbackName] !== undefined) {
+              tpl = env.theme.layouts[fallbackName];
+              ctx.log.warn(`layout "${layoutName}" not found in theme — falling back to "${fallbackName}"`);
+            } else {
+              throw new Error(
+                `layout "${layoutName}" not found in theme (available: ${Object.keys(env.theme.layouts).join(", ")})`,
+              );
             }
           }
-        }
 
-        // root render context: the task context plus the reserved i18n keys —
-        // `t` (string table), `language` (lang_REGION) and `langAttr` (for
-        // <html lang>). Helpers receive this object as `this`.
-        const context = { ...(task.context ?? {}), t: tStrings, language, langAttr };
-        if (page && (bodyHtml !== page.html || htmlSegments)) {
-          context.page = { ...page, html: bodyHtml, ...(htmlSegments ? { htmlSegments } : {}) };
+          // Root render context includes the reserved i18n keys.
+          const context = { ...output.context, t: tStrings, language, langAttr };
+          const partials = env.theme?.partials ?? {};
+          const partialExts = env.theme?.partialExts ?? {};
+          const html =
+            (output.templateExt ? EJS_EXTENSIONS.includes(output.templateExt) : engine === "ejs")
+              ? renderEjs(tpl, context, env.helpers, partials, partialExts, {
+                  require: moduleLoader,
+                  warn: (msg: string) => ctx.log.warn(msg),
+                  debug: (msg: string) => ctx.log.debug(msg),
+                })
+              : render(tpl, context, env.helpers, partials);
+          await writeText(output.outPath, env.theme?.config?.render_variants === undefined ? html : applyBaseurlToHtml(html, env.site?.baseurl));
         }
-        const partials = env.theme?.partials ?? {};
-        const partialExts = env.theme?.partialExts ?? {};
-        const html =
-          engine === "ejs"
-            ? renderEjs(tpl, context, env.helpers, partials, partialExts, {
-                require: moduleLoader,
-                // theme messages go through the build log so they carry its
-                // level/format (silenced by --silent, verbose-only for debug)
-                warn: (msg: string) => ctx.log.warn(msg),
-                debug: (msg: string) => ctx.log.debug(msg),
-              })
-            : render(tpl, context, env.helpers, partials);
-        await writeText(task.outPath, html);
       });
     },
   };
