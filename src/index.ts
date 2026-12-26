@@ -34,6 +34,7 @@ import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { readFile, readdir, realpath } from "node:fs/promises";
 import { Pool } from "./pool.ts";
+import { detectUpdates } from "./updates.ts";
 import { assetDeployer } from "./assets.ts";
 import { processImage, resolveImagesConfig, type ImagesConfig } from "./images.ts";
 import { markdownToHtml, markdownTitle, resolveTexConfig, splitMoreMarker, texForPage, type ImagePresentation, type MarkdownExtension } from "./markdown.ts";
@@ -417,7 +418,11 @@ export const filesHelper = {
     segmentResults.clear();
     publishedUrls.clear();
   },
-  buildData(_ctx: PluginContext, _data: any, sources: SourceObject[]) {
+  async buildData(ctx: PluginContext, _data: any, sources: SourceObject[]) {
+    const detect = ctx.options?.self?.detect;
+    if (detect?.update_from_git === true || detect?.update_from_mtime === true) {
+      await detectUpdates((await sourceRoot(ctx)).lexical, sources, detect);
+    }
     for (const source of sources ?? []) {
       if (source.kind === "asset" && source.url) {
         publishedUrls.set(source.path, source.url);
@@ -783,7 +788,7 @@ export const fallbackDeployer = {
 export const options = {
   name: "files-options",
   version: "0.3.0",
-  public: ["chunk_size", "segment_threshold", "markdown", "images", "progressive_image"],
+  public: ["chunk_size", "segment_threshold", "markdown", "images", "progressive_image", "detect"],
   private: [],
   readShared: false,
 };
