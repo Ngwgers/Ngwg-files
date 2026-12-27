@@ -42,6 +42,7 @@ import { render } from "./template.ts";
 import { EJS_EXTENSIONS, renderEjs } from "./ejs.ts";
 import { preparePage, type PagePlan } from "./variants.ts";
 import { applyBaseurlToHtml } from "./html.ts";
+import { minifyHtmlBytes, minifyHtmlOutput, resolveHtmlMinify } from "./minify.ts";
 import { writeBytes, writeText, copyFileIfAbsent } from "./write.ts";
 
 // --- minimal structural types (mirror of Ngwg-core protocol definitions) ---
@@ -654,6 +655,7 @@ function makePageDeployer(engine: "ejs" | "mustache") {
     },
 
     async deploy(ctx: PluginContext, env: any, tasks: RenderTask[]): Promise<void> {
+      const htmlMinify = resolveHtmlMinify(ctx.options?.self?.html_minify);
       await ensureMarkdownAssets(ctx, env, tasks);
       const pool = new Pool(env.concurrency ?? 8);
       // theme-scoped module loader: an EJS template resolves bare specifiers
@@ -690,7 +692,7 @@ function makePageDeployer(engine: "ejs" | "mustache") {
       await pool.run(tasks, async (task) => {
         const plan = plans.get(task) ?? prepare(ctx, env, task);
         plans.delete(task);
-        for (const fragment of plan.fragments) await writeText(fragment.outPath, fragment.html);
+        for (const fragment of plan.fragments) await writeText(fragment.outPath, await minifyHtmlOutput(fragment.outPath, fragment.html, htmlMinify));
         for (const output of plan.renders) {
           ctx.log.debug(`write ${output.outPath}`);
           const layoutName = output.layout;
@@ -726,7 +728,8 @@ function makePageDeployer(engine: "ejs" | "mustache") {
                   debug: (msg: string) => ctx.log.debug(msg),
                 })
               : render(tpl, context, env.helpers, partials);
-          await writeText(output.outPath, env.theme?.config?.render_variants === undefined ? html : applyBaseurlToHtml(html, env.site?.baseurl));
+          const resolved = env.theme?.config?.render_variants === undefined ? html : applyBaseurlToHtml(html, env.site?.baseurl);
+          await writeText(output.outPath, await minifyHtmlOutput(output.outPath, resolved, htmlMinify));
         }
       });
     },
@@ -758,6 +761,7 @@ export const fallbackDeployer = {
   fallback: true,
 
   async deploy(ctx: PluginContext, env: any, tasks: RenderTask[]): Promise<void> {
+    const htmlMinify = resolveHtmlMinify(ctx.options?.self?.html_minify);
     const unrenderable: string[] = [];
     const pool = new Pool(env.concurrency ?? 8);
     await pool.run(tasks, async (task) => {
@@ -766,7 +770,7 @@ export const fallbackDeployer = {
         return;
       }
       ctx.log.debug(`fallback copy ${task.outPath}`);
-      await writeBytes(task.outPath, task.copy.content);
+      await writeBytes(task.outPath, await minifyHtmlBytes(task.outPath, task.copy.content, htmlMinify));
     });
     if (unrenderable.length > 0) {
       throw new Error(
@@ -788,7 +792,7 @@ export const fallbackDeployer = {
 export const options = {
   name: "files-options",
   version: "0.3.0",
-  public: ["chunk_size", "segment_threshold", "markdown", "images", "progressive_image", "detect"],
+  public: ["chunk_size", "segment_threshold", "markdown", "images", "progressive_image", "detect", "html_minify"],
   private: [],
   readShared: false,
 };

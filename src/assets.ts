@@ -1,5 +1,6 @@
 import * as path from "node:path";
 import { lstat, mkdir, realpath, writeFile } from "node:fs/promises";
+import { minifyHtmlBytes, resolveHtmlMinify } from "./minify.ts";
 
 interface AssetTask {
   outPath: string;
@@ -47,6 +48,7 @@ async function validateOutput(root: string, file: string): Promise<void> {
 
 /** Bundle declared theme browser entries and copy the remaining asset tasks. */
 export async function deployAssets(ctx: any, env: any, tasks: AssetTask[]): Promise<void> {
+  const htmlMinify = resolveHtmlMinify(ctx.options?.self?.html_minify);
   const root = path.resolve(env.publicDir);
   const config = env.theme?.config?.asset_build;
   const pending = new Map<string, Uint8Array>();
@@ -117,7 +119,7 @@ export async function deployAssets(ctx: any, env: any, tasks: AssetTask[]): Prom
     ctx.log.debug(`write ${file}`);
     await validateOutput(root, file);
     await mkdir(path.dirname(file), { recursive: true });
-    await writeFile(file, bytes);
+    await writeFile(file, await minifyHtmlBytes(file, bytes, htmlMinify));
   }
 }
 
