@@ -85,9 +85,14 @@ export async function processImage(bytes: Uint8Array, config: ImagesConfig): Pro
   const width = size.width;
   const height = metadata.pageHeight ?? size.height;
   const dimensions = width && height ? { width, height } : undefined;
+  if (!transform && metadata.format === "svg") return { dimensions, responsive: [] };
+  const originalFormat = ["jpeg", "png", "webp", "avif", "gif", "tiff"].includes(metadata.format ?? "")
+    ? metadata.format
+    : undefined;
   const format = config.format && config.format !== "original"
     ? config.format
-    : ["jpeg", "png", "webp", "avif", "gif", "tiff"].includes(metadata.format ?? "") ? metadata.format! : "png";
+    : originalFormat ?? "jpeg";
+  const quality = config.quality ?? (!originalFormat && (!config.format || config.format === "original") ? 90 : undefined);
   const progressive = config.progressive === true && ["jpeg", "png", "gif"].includes(format);
   if (!transform && !progressive) return { dimensions, responsive: [] };
   const encode = async (responsiveWidth?: number): Promise<ImageVariant> => {
@@ -95,8 +100,8 @@ export async function processImage(bytes: Uint8Array, config: ImagesConfig): Pro
     if (responsiveWidth) pipeline = pipeline.resize({ width: responsiveWidth, withoutEnlargement: true });
     else if (config.resize) pipeline = pipeline.resize({ ...config.resize, withoutEnlargement: true });
     const outputOptions = progressive
-      ? { quality: config.quality, progressive: true }
-      : { quality: config.quality };
+      ? { quality, progressive: true }
+      : { quality };
     const { data, info } = await pipeline.toFormat(format as sharp.AvailableFormatInfo["id"], outputOptions).toBuffer({ resolveWithObject: true });
     return { bytes: new Uint8Array(data), width: info.width, height: info.pageHeight ?? info.height, format: info.format };
   };
